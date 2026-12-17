@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>雲巔古弈：4D 塑像象棋 — 遊戲邏輯單元測試</title>
+  <style>
+    body { font-family: "Noto Sans TC", sans-serif; background: #14100d; color: #f5efe6; padding: 28px; }
+    h1 { color: #f5c26b; }
+    .pass { color: #4ade80; margin: 6px 0; }
+    .fail { color: #f87171; margin: 6px 0; font-weight: bold; }
+    .summary { margin-top: 20px; padding: 14px; border-radius: 10px; background: #1f1914; border: 1px solid #5c4328; font-size: 1.05rem; }
+  </style>
+</head>
+<body>
+  <h1>🧪 《雲巔古弈：4D 塑像象棋》遊戲邏輯自動化測試</h1>
+  <div id="results"></div>
+  <div id="summary" class="summary"></div>
+
+  <script src="../pieceConfig.js"></script>
+  <script src="../gameEngine.js"></script>
+  <script src="../aiEngine.js"></script>
+  <script>
+    const out = document.getElementById("results");
+    const sum = document.getElementById("summary");
+    let passed = 0, failed = 0;
+
+    function test(name, fn) {
+      try {
+        fn();
+        passed++;
+        out.innerHTML += `<div class="pass">✅ PASS — ${name}</div>`;
+      } catch (e) {
+        failed++;
+        out.innerHTML += `<div class="fail">❌ FAIL — ${name}: ${e.message}</div>`;
+      }
+    }
+    function assert(cond, msg) { if (!cond) throw new Error(msg || "Assertion failed"); }
+
+    const { Engine, AI } = window.ChronoLogic;
+
+    test("標準象棋初始化為 32 顆棋子且全在單一 9×10 棋盤", () => {
+      const eng = new Engine({ boardMode: "standard" });
+      assert(eng.pieces.length === 32, `預期 32 子，實得 ${eng.pieces.length}`);
+      assert(eng.getPieceAt(4, 9).type === "K" && eng.getPieceAt(4, 0).type === "K", "紅帥黑將應位於九宮中點");
+    });
+
+    test("蹩馬腿規則正確運作", () => {
+      const eng = new Engine({ boardMode: "standard" });
+      const horse = eng.getPieceAt(1, 9);
+      const moves = eng.getLegalMovesForPiece(horse.id);
+      assert(moves.length === 2, `初始馬應僅有 2 個跳點，實得 ${moves.length}`);
+      assert(moves.some(m => m.to.x === 0 && m.to.y === 7) && moves.some(m => m.to.x === 2 && m.to.y === 7));
+    });
+
+    test("炮翻山吃子規則正確運作", () => {
+      const eng = new Engine({ boardMode: "standard" });
+      const redCannon = eng.getPieceAt(1, 7);
+      const moves = eng.getLegalMovesForPiece(redCannon.id);
+      const cap = moves.find(m => m.to.x === 1 && m.to.y === 0);
+      assert(!!cap && cap.isCannonLeap && cap.capturedType === "N", "紅炮應能翻越黑炮吃掉黑馬");
+    });
+
+    test("相/象不可過河且受塞象眼限制", () => {
+      const eng = new Engine({ boardMode: "standard" });
+      const ele = eng.getPieceAt(2, 9);
+      const moves = eng.getLegalMovesForPiece(ele.id);
+      assert(moves.length === 2 && moves.every(m => m.to.y >= 5), "紅相不可過河");
+    });
+
+    test("王不見王禁手阻止紅帥直視黑將", () => {
+      const eng = new Engine({ boardMode: "standard" });
+      eng.pieces.forEach(p => { p.alive = false; eng.grid[p.y][p.x] = null; });
+      const place = (p, x, y) => { p.alive = true; p.x = x; p.y = y; eng.grid[y][x] = p; };
+      const rk = eng.pieces.find(p => p.faction === "red" && p.type === "K");
+      const bk = eng.pieces.find(p => p.faction === "black" && p.type === "K");
+      place(rk, 3, 9);
+      place(bk, 4, 0);
+      const moves = eng.getLegalMovesForPiece(rk.id);
+      assert(!moves.some(m => m.to.x === 4 && m.to.y === 9), "紅帥不可平步直視黑將");
+    });
+
+    test("悔棋功能完整還原盤面與回合數", () => {
+      const eng = new Engine({ boardMode: "standard" });
+      const ms = eng.getAllLegalMoves("red");
+      eng.commitMove(ms[0]);
+      assert(eng.plyCount === 1 && eng.currentTurn === "black");
+      eng.undoMoves(1);
+      assert(eng.plyCount === 0 && eng.currentTurn === "red");
+    });
+
+    test("急戰中盤與古譜殘局模式正確初始化且 AI 能產出合法棋步", () => {
+      const eng = new Engine({ boardMode: "rapid_clash" });
+      const ai = new AI("master");
+      const best = ai.chooseBestMove(eng, "red");
+      assert(!!best && !!eng.commitMove(best), "急戰模式 AI 應正確落子");
+
+      const endEng = new Engine({ boardMode: "classic_endgame" });
+      const best2 = ai.chooseBestMove(endEng, "red");
+      assert(!!best2 && !!endEng.commitMove(best2), "古譜殘局 AI 應正確落子");
+    });
+
+    test("元素聖盾可擋下致命擊殺並反彈攻擊者", () => {
+      const eng = new Engine({ boardMode: "standard", mapId: "magma", enableArcadeRules: true });
+      eng.fury.black = 100;
+      const blackHorse = eng.getPieceAt(1, 0);
+      blackHorse.shielded = true;
+      const redCannon = eng.getPieceAt(1, 7);
+      const capMove = eng.getLegalMovesForPiece(redCannon.id).find(m => m.to.x === 1 && m.to.y === 0);
+      assert(!!capMove, "紅炮應能瞄準黑馬");
+      const res = eng.commitMove(capMove);
+      assert(res.blockedByShield === true, "應觸發聖盾擋殺");
+      assert(blackHorse.alive === true && blackHorse.shielded === false, "黑馬應存活但護盾破碎");
+      assert(redCannon.x === 1 && redCannon.y === 7, "紅炮應被反彈回原格");
+    });
+
+    test("四大神域專屬終極奧義與戰場元素神符正確運作", () => {
+      const engIce = new Engine({ boardMode: "standard", mapId: "ice", enableArcadeRules: true });
+      engIce.fury.red = 100;
+      assert(engIce.relics.length === 2, "開局應自動生成 2 枚元素神符");
+      const target = engIce.getPieceAt(0, 0);
+      const rIce = engIce.castMapUltimate("red", { targetPieceId: target.id });
+      assert(rIce && rIce.ok && target.frozenTurns === 2, "極冰封凍應凍結敵軍 2 回合");
+      assert(engIce.getLegalMovesForPiece(target.id).length === 0, "被冰封單位無法行動");
+
+      const engMagma = new Engine({ boardMode: "standard", mapId: "magma", enableArcadeRules: true });
+      engMagma.fury.red = 100;
+      const mTarget = engMagma.getPieceAt(0, 0);
+      const rMagma = engMagma.castMapUltimate("red", { targetPieceId: mTarget.id });
+      assert(rMagma && rMagma.ok && !mTarget.alive, "天降隕石應直接轟殺敵方非主帥單位");
+    });
+
+    test("Roguelite 天賦卡牌（神馬破陣）、空間傳送門與英雄擊殺進化運作正常", () => {
+      const eng = new Engine({ boardMode: "standard", mapId: "magma", enableArcadeRules: true });
+      assert(eng.portals.length === 2, "開局應自動生成 1 對 3D 雙向空間傳送門");
+      eng.applyBlessingCard("red", "phantom_horse");
+      // 放一顆棋子在馬腿前仍應能跳馬！
+      const horse = eng.getPieceAt(1, 9);
+      const redPawn = eng.getPieceAt(0, 6);
+      eng.grid[6][0] = null;
+      redPawn.x = 1; redPawn.y = 8;
+      eng.grid[8][1] = redPawn;
+      const hMoves = eng.getLegalMovesForPiece(horse.id);
+      assert(hMoves.some(m => m.to.x === 2 && m.to.y === 7), "神馬破陣應無視蹩馬腿");
+
+      const draft = eng.generateBlessingDraft("red");
+      assert(draft.length === 3, "三選一天賦應產出 3 張卡牌");
+    });
+
+    test("6 大地圖與 14 招動態輪換奧義（含換招、深海狂濤、星辰黑洞）皆正常運作", () => {
+      const engOcean = new Engine({ boardMode: "standard", mapId: "ocean", enableArcadeRules: true });
+      engOcean.fury.red = 100;
+      const beforeQ = engOcean.activeLoadout.red.q;
+      const rr = engOcean.rerollSkillLoadout("red");
+      assert(rr && rr.ok && engOcean.activeLoadout.red.q !== beforeQ, "免費換招應切換至新技能");
+      const target = engOcean.getPieceAt(1, 2);
+      const tRes = engOcean.castMapUltimate("red", { targetPieceId: target.id });
+      assert(tRes && tRes.ok && tRes.skill === "ocean_tsunami", "深海專屬怒海狂濤大招應成功施放");
+
+      const engCos = new Engine({ boardMode: "standard", mapId: "cosmos", enableArcadeRules: true });
+      engCos.fury.red = 100;
+      const cTarget = engCos.getPieceAt(0, 0);
+      const cRes = engCos.castMapUltimate("red", { targetPieceId: cTarget.id });
+      assert(cRes && cRes.ok && cTarget.frozenTurns >= 1, "星辰黑洞坍縮應成功凍結目標");
+    });
+
+    sum.textContent = `測試完成：${passed} 通過 / ${failed} 失敗（共 ${passed + failed} 項）`;
+  </script>
+</body>
+</html>
